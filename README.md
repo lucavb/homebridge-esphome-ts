@@ -187,8 +187,16 @@ Please append this when you open a ticket here on GitHub. Please attach your con
 sure to remove any sensitive information such as WiFi passwords, the API `encryptionKey`, and the
 legacy `password`.
 
-In addition to simply writing stuff to the console, it will also write everything received from your devices to individual
-files under `/tmp`. You can then submit these files with any issues you might file on GitHub.
+On POSIX systems, raw device frames are also written to individual files under
+`<Homebridge storage path>/homebridge-esphome/debug` (for example, `~/.homebridge/homebridge-esphome/debug`).
+These decrypted frames may contain sensitive information: review and redact them before sharing. The storage
+folder must not be group- or world-writable, and must be owned by Homebridge's user or root. The plugin's debug
+directories must be private, owned by Homebridge's user, and writable. Use a trusted filesystem and storage path,
+including its ancestors; the permission checks do not eliminate races involving writable ancestors or validate ACLs.
+Files are not automatically deleted; remove them when no longer needed.
+
+On native Windows, raw frame dumps are disabled because POSIX permissions do not establish private Windows ACLs.
+A dump failure is logged when frames arrive; normal device operation and console debugging continue.
 
 _Slight warning_ The writing of these files means that it will also occupy more space on your SD card or whatever you
 might have. So simply turn off this option once you don't need it anymore.

@@ -21,20 +21,44 @@ export interface DiscoveryResult {
  * Bonjour instance. Late discovery events after teardown are dropped.
  */
 export const discoverDevices = (timeout: number, log: Logging): Observable<DiscoveryResult> => {
-    const bonjour = new Bonjour();
     return new Observable<BonjourService>((subscriber) => {
-        const browser = bonjour.find({ type: 'esphomelib' }, (service) => {
-            subscriber.next(service);
-        });
-        const timeoutHandle = setTimeout(() => {
-            browser.stop();
-            subscriber.complete();
-        }, timeout);
+        const bonjour = new Bonjour();
+        const destroyBonjour = (): void => {
+            try {
+                bonjour.destroy();
+            } catch (error) {
+                log.error('Failed to destroy Bonjour after discovery', error);
+            }
+        };
+        let browser: ReturnType<typeof bonjour.find>;
+        try {
+            browser = bonjour.find({ type: 'esphomelib' }, (service) => {
+                subscriber.next(service);
+            });
+        } catch (error) {
+            destroyBonjour();
+            throw error;
+        }
+        const stopBrowser = (): void => {
+            try {
+                browser.stop();
+            } catch (error) {
+                log.error('Failed to stop discovery browser', error);
+            }
+        };
+        let timeoutHandle: ReturnType<typeof setTimeout>;
+        try {
+            timeoutHandle = setTimeout(() => subscriber.complete(), timeout);
+        } catch (error) {
+            stopBrowser();
+            destroyBonjour();
+            throw error;
+        }
 
         return () => {
             clearTimeout(timeoutHandle);
-            browser.stop();
-            bonjour.destroy();
+            stopBrowser();
+            destroyBonjour();
         };
     }).pipe(
         map((findResult: BonjourService) => {

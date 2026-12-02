@@ -97,6 +97,27 @@ describe('startDeviceSession', () => {
         expect(() => session.stop()).not.toThrow();
     });
 
+    it('cleans up the device and subscriptions if retry setup throws', () => {
+        const device = createFakeEspDevice();
+        const failure = new Error('retry setup failed');
+        const dumpSubscription = new Subscription();
+        vi.spyOn(device, 'provideRetryObservable').mockImplementation(() => {
+            throw failure;
+        });
+        const logging = createFakeLogging();
+
+        expect(() =>
+            startDeviceSession(config, {
+                log: logging.log,
+                createDevice: () => device,
+                writeDebugDump: () => dumpSubscription,
+            }),
+        ).toThrow(failure);
+        expect(device.terminateCount).toBe(1);
+        expect(device.error$.observed).toBe(false);
+        expect(dumpSubscription.closed).toBe(true);
+    });
+
     it('never logs the encryption key when construction fails', () => {
         const logging = createFakeLogging();
         const key = 'AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=';
@@ -279,7 +300,7 @@ describe('startDeviceSession', () => {
         const { base, warn, debug, session } = start(device, { writeDebugDump });
 
         expect(writeDebugDump).toHaveBeenCalledWith(config.host, device, expect.any(Function));
-        expect(base).toHaveBeenCalledWith('Writing the raw data from your ESP Device to /tmp');
+        expect(base).toHaveBeenCalledWith('Writing the raw data from your ESP Device under Homebridge storage');
         const onWriteError = writeDebugDump.mock.calls[0]?.[2] as (error: unknown) => void;
         onWriteError(new Error('ENOSPC'));
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('Writing the raw data'));
@@ -288,6 +309,39 @@ describe('startDeviceSession', () => {
         expect(dumpSubscription.closed).toBe(false);
         session.stop();
         expect(dumpSubscription.closed).toBe(true);
+    });
+
+    it('owns a debug dump even when logging its startup fails', () => {
+        const device = createFakeEspDevice();
+        const dumpSubscription = new Subscription();
+        const logging = createFakeLogging();
+        logging.base.mockImplementation(() => {
+            throw new Error('log failed');
+        });
+        const session = startDeviceSession(config, {
+            log: logging.log,
+            createDevice: () => device,
+            writeDebugDump: () => dumpSubscription,
+        });
+
+        session.stop();
+        expect(dumpSubscription.closed).toBe(true);
+        expect(device.terminateCount).toBe(1);
+    });
+
+    it('keeps the session running when starting the debug writer throws', () => {
+        const device = createFakeEspDevice();
+        const failure = new Error('storage unavailable');
+        const { session, warn, debug } = start(device, {
+            writeDebugDump: () => {
+                throw failure;
+            },
+        });
+
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('Writing the raw data'));
+        expect(debug).toHaveBeenCalledWith('debug dump write failed', failure);
+        expect(device.retry$).toBeDefined();
+        session.stop();
     });
 
     it('reports a missing socket when the debug writer cannot tap one', () => {

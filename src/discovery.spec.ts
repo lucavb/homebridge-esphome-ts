@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Logging } from 'homebridge';
 import { ok } from 'node:assert/strict';
+import { concatWith, of } from 'rxjs';
 
 import { discoverDevices } from './discovery.js';
 
@@ -8,19 +9,25 @@ const mockState = {
     options: undefined as unknown,
     initializeDeviceCallback: undefined as ((service: unknown) => void) | undefined,
     browser: { stopped: false },
+    stop: vi.fn(),
     destroy: vi.fn(),
+    findFailure: undefined as Error | undefined,
 };
 
 vi.mock('bonjour-hap', () => {
     class FakeBrowser {
         public stopped = false;
         public stop(): void {
+            mockState.stop();
             this.stopped = true;
         }
     }
 
     class FakeBonjour {
         public find(options: unknown, initializeDeviceCallback: (service: unknown) => void): { stop: () => void } {
+            if (mockState.findFailure !== undefined) {
+                throw mockState.findFailure;
+            }
             mockState.options = options;
             mockState.initializeDeviceCallback = initializeDeviceCallback;
             const browser = new FakeBrowser();
@@ -59,6 +66,9 @@ describe('discoverDevices', () => {
     beforeEach(() => {
         vi.useFakeTimers();
         vi.clearAllMocks();
+        mockState.stop.mockReset();
+        mockState.destroy.mockReset();
+        mockState.findFailure = undefined;
     });
 
     afterEach(() => {
@@ -122,6 +132,125 @@ describe('discoverDevices', () => {
         emitDiscoveredService({ name: 'esp-two' });
 
         expect(next).toHaveBeenCalledTimes(2);
+    });
+
+    it('destroys Bonjour when browser setup throws', () => {
+        const failure = new Error('find failed');
+        mockState.findFailure = failure;
+        const error = vi.fn();
+
+        discoverDevices(1_000, log).subscribe({ error });
+
+        expect(error).toHaveBeenCalledWith(failure);
+        expect(mockState.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves a browser setup failure when Bonjour destruction also fails', () => {
+        const failure = new Error('find failed');
+        const destroyFailure = new Error('destroy failed');
+        mockState.findFailure = failure;
+        mockState.destroy.mockImplementation(() => {
+            throw destroyFailure;
+        });
+        const error = vi.fn();
+
+        discoverDevices(1_000, log).subscribe({ error });
+
+        expect(error).toHaveBeenCalledWith(failure);
+        expect(log.error).toHaveBeenCalledWith(expect.stringContaining('destroy'), destroyFailure);
+    });
+
+    it('preserves a timer setup failure while attempting both cleanup operations', () => {
+        const failure = new Error('timer setup failed');
+        const stopFailure = new Error('stop failed');
+        const destroyFailure = new Error('destroy failed');
+        mockState.stop.mockImplementation(() => {
+            throw stopFailure;
+        });
+        mockState.destroy.mockImplementation(() => {
+            throw destroyFailure;
+        });
+        vi.spyOn(globalThis, 'setTimeout').mockImplementationOnce(() => {
+            throw failure;
+        });
+        const error = vi.fn();
+
+        discoverDevices(1_000, log).subscribe({ error });
+
+        expect(error).toHaveBeenCalledWith(failure);
+        expect(mockState.stop).toHaveBeenCalledTimes(1);
+        expect(mockState.destroy).toHaveBeenCalledTimes(1);
+        expect(log.error).toHaveBeenCalledWith(expect.stringContaining('stop'), stopFailure);
+        expect(log.error).toHaveBeenCalledWith(expect.stringContaining('destroy'), destroyFailure);
+    });
+
+    it.each([
+        ['timeout', 'stop'],
+        ['timeout', 'destroy'],
+        ['timeout', 'both'],
+        ['unsubscribe', 'stop'],
+        ['unsubscribe', 'destroy'],
+        ['unsubscribe', 'both'],
+    ] as const)('contains teardown failures on %s when %s fails', (trigger, failurePoint) => {
+        const stopFailure = new Error('stop failed');
+        const destroyFailure = new Error('destroy failed');
+        if (failurePoint !== 'destroy') {
+            mockState.stop.mockImplementation(() => {
+                throw stopFailure;
+            });
+        }
+        if (failurePoint !== 'stop') {
+            mockState.destroy.mockImplementation(() => {
+                throw destroyFailure;
+            });
+        }
+        const next = vi.fn();
+        const complete = vi.fn();
+        const subscription = discoverDevices(1_000, log).subscribe({ next, complete });
+
+        expect(() => {
+            if (trigger === 'timeout') {
+                vi.advanceTimersByTime(1_000);
+            } else {
+                subscription.unsubscribe();
+            }
+        }).not.toThrow();
+
+        expect(mockState.stop).toHaveBeenCalledTimes(1);
+        expect(mockState.destroy).toHaveBeenCalledTimes(1);
+        if (failurePoint !== 'destroy') {
+            expect(log.error).toHaveBeenCalledWith(expect.stringContaining('stop'), stopFailure);
+        } else {
+            expect(mockState.browser.stopped).toBe(true);
+        }
+        if (failurePoint !== 'stop') {
+            expect(log.error).toHaveBeenCalledWith(expect.stringContaining('destroy'), destroyFailure);
+        }
+        expect(log.error).toHaveBeenCalledTimes(failurePoint === 'both' ? 2 : 1);
+        expect(complete).toHaveBeenCalledTimes(trigger === 'timeout' ? 1 : 0);
+        emitDiscoveredService({ name: 'late' });
+        vi.advanceTimersByTime(1_000);
+        expect(next).not.toHaveBeenCalled();
+        expect(mockState.stop).toHaveBeenCalledTimes(1);
+        expect(mockState.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('continues to configured-device fallback after timeout teardown failures', () => {
+        mockState.stop.mockImplementation(() => {
+            throw new Error('stop failed');
+        });
+        mockState.destroy.mockImplementation(() => {
+            throw new Error('destroy failed');
+        });
+        const next = vi.fn();
+        const complete = vi.fn();
+        discoverDevices(1_000, log)
+            .pipe(concatWith(of({ host: 'configured.local' })))
+            .subscribe({ next, complete });
+
+        expect(() => vi.advanceTimersByTime(1_000)).not.toThrow();
+        expect(next).toHaveBeenCalledWith({ host: 'configured.local' });
+        expect(complete).toHaveBeenCalledTimes(1);
     });
 
     it('stops the browser after the timeout and completes the observable', () => {

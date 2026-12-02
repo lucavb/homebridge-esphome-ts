@@ -1,7 +1,7 @@
 {
     "name": "homebridge-esphome-ts",
     "displayName": "ESPHome TS",
-    "version": "1.5.3",
+    "version": "3.1.1",
     "description": "New plugin for integrating for esphome into homebridge",
     "type": "module",
     "main": "./dist/index.js",
@@ -19,6 +19,10 @@
         "prepublishOnly": "npm run verify"
     },
     "repository": "https://github.com/lucavb/homebridge-esphome-ts",
+    "homepage": "https://github.com/lucavb/homebridge-esphome-ts",
+    "bugs": {
+        "url": "https://github.com/lucavb/homebridge-esphome-ts/issues"
+    },
     "files": [
         "dist",
         "config.schema.json",
@@ -27,7 +31,8 @@
     "keywords": [
         "homebridge",
         "esphome",
-        "homebridge-plugin"
+        "homebridge-plugin",
+        "supports-hap"
     ],
     "author": "Luca Becker <luca.becker@sunbury.xyz> (https://sunbury.xyz/)",
     "license": "GPL-3.0",
@@ -45,6 +50,7 @@
         "@semantic-release/npm": "^13.2.0",
         "@semantic-release/release-notes-generator": "^14.1.1",
         "@types/node": "^26.6.6",
+        "ajv": "^8.20.0",
         "bonjour-hap": "^3.11.0",
         "conventional-changelog-conventionalcommits": "^9.3.1",
         "eslint": "^10.9.0",

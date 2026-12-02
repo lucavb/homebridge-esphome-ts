@@ -1,11 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import type { API, Logging, PlatformAccessory, PlatformConfig } from 'homebridge';
-import { EMPTY, of } from 'rxjs';
+import { EMPTY, of, Subject, throwError } from 'rxjs';
+import { EspDevice, EspSocket } from 'esphome-ts';
+import { promises as fs } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 
 import { EsphomePlatform } from './platform.js';
 import type { AccessoryRegistry, AccessoryRegistryDeps } from './accessoryRegistry.js';
+import { startDeviceSession } from './deviceSession.js';
 import type { DeviceSession, DeviceSessionDeps, DeviceTransportConfig } from './deviceSession.js';
+import { createFakeEspDevice } from './testing/fakeEspDevice.js';
 import { createFakeDeviceSession } from './testing/fakeDeviceSession.js';
 import type { FakeDeviceSession } from './testing/fakeDeviceSession.js';
 import { FakePlatformAccessory } from './testing/hapFakes.js';
@@ -35,10 +41,11 @@ const createFakeApi = () => {
     const on = vi.fn((event: string, callback: (...args: unknown[]) => void) => {
         callbacks.set(event, [...(callbacks.get(event) ?? []), callback]);
     });
-    const api = { on } as unknown as API;
+    const storagePath = vi.fn(() => '/homebridge/storage');
+    const api = { on, user: { storagePath } } as unknown as API;
     const didFinishLaunching = () => callbacks.get('didFinishLaunching')?.forEach((callback) => callback());
     const shutdown = () => callbacks.get('shutdown')?.forEach((callback) => callback());
-    return { api, on, didFinishLaunching, shutdown };
+    return { api, on, storagePath, didFinishLaunching, shutdown };
 };
 
 interface FakeRegistry extends AccessoryRegistry {
@@ -181,6 +188,32 @@ describe('EsphomePlatform', () => {
         expect(withoutDebug.calls[0]?.deps.writeDebugDump).toBeUndefined();
     });
 
+    it.skipIf(process.platform === 'win32')('passes Homebridge storage to the debug writer', async () => {
+        const path = await fs.mkdtemp(join(tmpdir(), 'esphome-platform-test-'));
+        try {
+            const platform = createPlatform({ devices: [{ host: 'esp-one.local' }], debug: true });
+            platform.storagePath.mockReturnValue(path);
+            platform.didFinishLaunching();
+            const frames = new Subject<{ type: number; payload: Uint8Array }>();
+            const socket = Object.create(EspSocket.prototype) as EspSocket;
+            Object.defineProperty(socket, 'espData$', { value: frames.asObservable() });
+            const device = Object.create(EspDevice.prototype) as EspDevice;
+            Object.defineProperty(device, 'socket', { value: socket });
+            const onError = vi.fn();
+            const subscription = platform.calls[0]?.deps.writeDebugDump?.('esp-one.local', device, onError);
+            frames.next({ type: 1, payload: new Uint8Array([1]) });
+            await vi.waitFor(async () => {
+                expect(await fs.readdir(join(path, 'homebridge-esphome', 'debug'))).toHaveLength(1);
+            });
+            expect(platform.storagePath).toHaveBeenCalled();
+            expect(onError).not.toHaveBeenCalled();
+            subscription?.unsubscribe();
+            platform.shutdown();
+        } finally {
+            await fs.rm(path, { recursive: true, force: true });
+        }
+    });
+
     it('merges a discovered Device with its configured entry and uses the resolved address', () => {
         discovery.discoverDevices.mockReturnValue(of({ host: 'esp-one.local', address: '10.0.0.5' }));
         const { didFinishLaunching, calls } = createPlatform({
@@ -217,6 +250,135 @@ describe('EsphomePlatform', () => {
         didFinishLaunching();
 
         expect(calls[0]?.config).toMatchObject({ host: 'conf.local', port: 7000 });
+    });
+
+    it('logs a discovery stream failure without an unhandled RxJS error', async () => {
+        const failure = new Error('discovery failed');
+        discovery.discoverDevices.mockReturnValue(throwError(() => failure));
+        const { didFinishLaunching, error, shutdown } = createPlatform({ discover: true, devices: [] });
+
+        didFinishLaunching();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(error).toHaveBeenCalledWith(expect.stringContaining('discover'), failure);
+        shutdown();
+    });
+
+    it.each(['stream', 'constructor'] as const)(
+        'runs remaining configured devices after a discovery %s failure',
+        (failurePoint) => {
+            const failure = new Error('discovery failed');
+            const source = new Subject<{ host: string; address: string }>();
+            if (failurePoint === 'constructor') {
+                discovery.discoverDevices.mockImplementation(() => {
+                    throw failure;
+                });
+            } else {
+                discovery.discoverDevices.mockReturnValue(source);
+            }
+            const platform = createPlatform({
+                discover: true,
+                devices: [{ host: 'found.local' }, { host: 'remaining.local' }],
+            });
+
+            platform.didFinishLaunching();
+            if (failurePoint === 'stream') {
+                source.next({ host: 'found.local', address: '10.0.0.5' });
+                source.error(failure);
+            }
+
+            expect(platform.calls.map(({ config }) => config.host)).toEqual(
+                failurePoint === 'stream' ? ['10.0.0.5', 'remaining.local'] : ['found.local', 'remaining.local'],
+            );
+            expect(platform.error).toHaveBeenCalledWith(expect.stringContaining('discover'), failure);
+            platform.shutdown();
+        },
+    );
+
+    it('logs session setup failures without an unhandled RxJS error', async () => {
+        const failure = new Error('session setup failed');
+        const platform = createPlatform({ devices: [{ host: 'esp-one.local' }] });
+        platform.startSession.mockImplementation(() => {
+            throw failure;
+        });
+
+        platform.didFinishLaunching();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(platform.error).toHaveBeenCalledWith(expect.stringContaining('configure'), failure);
+        platform.shutdown();
+    });
+
+    it.each(['start', 'bind'] as const)(
+        'isolates a %s failure and continues processing discovered and configured devices',
+        (failurePoint) => {
+            const source = new Subject<{ host: string; address: string }>();
+            discovery.discoverDevices.mockReturnValue(source);
+            const platform = createPlatform({ discover: true, devices: [{ host: 'configured.local' }] });
+            const failure = new Error(`${failurePoint} failed`);
+            const failedSession = createFakeDeviceSession();
+            const failedStop = vi.spyOn(failedSession.session, 'stop');
+            if (failurePoint === 'start') {
+                platform.startSession.mockImplementationOnce(() => {
+                    throw failure;
+                });
+            } else {
+                platform.startSession.mockImplementationOnce(() => {
+                    platform.sessions.push(failedSession);
+                    return failedSession.session;
+                });
+                platform.registry.bind.mockImplementationOnce(() => {
+                    throw failure;
+                });
+            }
+
+            platform.didFinishLaunching();
+            source.next({ host: 'one.local', address: 'one.local' });
+            expect(source.observed).toBe(true);
+            if (failurePoint === 'bind') {
+                expect(platform.sessions[0]?.stopCount()).toBe(1);
+            }
+            source.next({ host: 'two.local', address: 'two.local' });
+            source.complete();
+
+            expect(platform.startSession.mock.calls.map(([config]) => config.host)).toEqual([
+                'one.local',
+                'two.local',
+                'configured.local',
+            ]);
+            expect(platform.error).toHaveBeenCalledWith(expect.stringContaining('configure'), failure);
+            expect(platform.registry.bind).toHaveBeenCalledTimes(failurePoint === 'start' ? 2 : 3);
+            platform.shutdown();
+            expect(platform.sessions.every((session) => session.stopCount() === 1)).toBe(true);
+            expect(failedStop).toHaveBeenCalledTimes(failurePoint === 'bind' ? 1 : 0);
+        },
+    );
+
+    it('continues configured intake after a real session fails partway through setup', () => {
+        const platform = createPlatform({ devices: [{ host: 'one.local' }, { host: 'two.local' }] });
+        const failedDevice = createFakeEspDevice();
+        const healthyDevice = createFakeEspDevice();
+        const failure = new Error('retry setup failed');
+        vi.spyOn(failedDevice, 'provideRetryObservable').mockImplementation(() => {
+            throw failure;
+        });
+        platform.startSession.mockImplementation((config, deps) =>
+            startDeviceSession(config, {
+                ...deps,
+                createDevice: () => (config.host === 'one.local' ? failedDevice : healthyDevice),
+            }),
+        );
+
+        platform.didFinishLaunching();
+
+        expect(platform.startSession.mock.calls.map(([config]) => config.host)).toEqual(['one.local', 'two.local']);
+        expect(failedDevice.terminateCount).toBe(1);
+        expect(failedDevice.error$.observed).toBe(false);
+        expect(platform.registry.bind).toHaveBeenCalledTimes(1);
+        expect(platform.error).toHaveBeenCalledWith(expect.stringContaining('one.local'), failure);
+        platform.shutdown();
+        expect(failedDevice.terminateCount).toBe(1);
+        expect(healthyDevice.terminateCount).toBe(1);
     });
 
     it('starts Discovery with the configured timeout', () => {

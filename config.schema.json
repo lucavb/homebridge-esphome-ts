@@ -5,6 +5,11 @@
     "schema": {
         "type": "object",
         "properties": {
+            "name": {
+                "title": "Name",
+                "type": "string",
+                "default": "ESPHome"
+            },
             "devices": {
                 "title": "Devices",
                 "type": "array",
@@ -12,50 +17,60 @@
                     "type": "object",
                     "properties": {
                         "host": {
-                            "name": "Host",
+                            "title": "Host",
                             "type": "string"
                         },
                         "port": {
-                            "name": "Port",
-                            "type": "number",
-                            "required": false
+                            "title": "Port",
+                            "type": "number"
                         },
                         "password": {
-                            "name": "Password",
-                            "type": "string",
-                            "required": false
+                            "title": "Password",
+                            "type": "string"
                         },
                         "encryptionKey": {
                             "title": "API encryption key",
                             "description": "Base64 32-byte key from api: encryption: key: in ESPHome. Leave empty when the device is not encrypted. The all-zero key is ESPHome's provisioning sentinel and is rejected.",
                             "type": "string",
-                            "required": false,
                             "placeholder": "Base64 key from ESPHome"
                         },
                         "invertFanDirection": {
                             "title": "Invert fan direction",
                             "description": "Swap clockwise and counter-clockwise for fans whose forward/reverse wiring is reversed.",
-                            "type": "boolean",
-                            "required": false
+                            "type": "boolean"
+                        },
+                        "retryAfter": {
+                            "title": "Device retry delay (ms)",
+                            "description": "Reconnect delay in milliseconds; overrides the global retry delay for this device.",
+                            "type": "number"
                         }
                     }
                 }
             },
+            "blacklist": {
+                "title": "Excluded components",
+                "description": "Component names to exclude from HomeKit.",
+                "type": "array",
+                "items": { "type": "string" }
+            },
             "debug": {
                 "title": "Debug",
-                "type": "boolean",
-                "required": false
+                "type": "boolean"
+            },
+            "retryAfter": {
+                "title": "Retry delay (ms)",
+                "description": "Default reconnect delay in milliseconds (90,000 ms when unset).",
+                "type": "number"
             },
             "discover": {
                 "title": "Discover devices",
-                "type": "boolean",
-                "required": false
+                "type": "boolean"
             },
             "discoveryTimeout": {
-                "title": "Discovery timeout",
+                "title": "Discovery timeout (ms)",
+                "description": "How long to search for devices in milliseconds (5,000 ms when unset).",
                 "type": "integer",
-                "minimum": 0,
-                "required": false
+                "minimum": 0
             }
         }
     },
@@ -71,17 +86,25 @@
                     "items": [
                         "devices[].host",
                         "devices[].port",
-                        "devices[].password",
+                        {
+                            "key": "devices[].password",
+                            "type": "password"
+                        },
                         {
                             "key": "devices[].encryptionKey",
                             "type": "password"
                         },
-                        "devices[].invertFanDirection"
+                        "devices[].invertFanDirection",
+                        "devices[].retryAfter"
                     ]
                 }
             ]
         },
+        "name",
+        { "key": "blacklist", "items": ["blacklist[]"] },
         "debug",
-        "discover"
+        "retryAfter",
+        "discover",
+        "discoveryTimeout"
     ]
 }

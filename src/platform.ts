@@ -1,7 +1,7 @@
 import type { API, DynamicPlatformPlugin, Logging, PlatformAccessory, PlatformConfig } from 'homebridge';
 import type { Observable } from 'rxjs';
-import { concat, defer, from, Subscription } from 'rxjs';
-import { filter, map } from 'rxjs';
+import { catchError, concat, defer, EMPTY, from, Subscription } from 'rxjs';
+import { filter, map, tap } from 'rxjs';
 import { EspDevice } from 'esphome-ts';
 
 import { createAccessoryRegistry } from './accessoryRegistry.js';
@@ -39,8 +39,12 @@ const isResolvedDeviceConfig = (config: ResolvedDeviceConfig | undefined): confi
     config !== undefined;
 
 /** The debug dump reaches into the library's socket; only a real EspDevice can be tapped. */
-const writeEspDeviceDebugDump: DebugDumpWriter = (host, device, onWriteError) =>
-    device instanceof EspDevice ? writeReadDataToLogFile(host, device, onWriteError) : undefined;
+const createDebugDumpWriter =
+    (api: API): DebugDumpWriter =>
+    (host, device, onWriteError) =>
+        device instanceof EspDevice
+            ? writeReadDataToLogFile(host, device, api.user.storagePath(), onWriteError)
+            : undefined;
 
 /**
  * The platform owns the Device intake (configured entries plus Discovery) and one Device
@@ -104,9 +108,13 @@ export class EsphomePlatform implements DynamicPlatformPlugin {
         if (this.config.discover) {
             const merge = createDiscoveryConfigMerge(rawDevices, defaults, this.log);
             devices = concat(
-                discoverDevices(this.config.discoveryTimeout ?? DEFAULT_DISCOVERY_TIMEOUT, this.log).pipe(
+                defer(() => discoverDevices(this.config.discoveryTimeout ?? DEFAULT_DISCOVERY_TIMEOUT, this.log)).pipe(
                     map((discovered) => merge.merge(discovered)),
                     filter(isResolvedDeviceConfig),
+                    catchError((error: unknown) => {
+                        this.log.error('Could not discover ESPHome devices.', error);
+                        return EMPTY;
+                    }),
                 ),
                 // Feed into output remaining devices from config that haven't been discovered.
                 // defer keeps the not-yet-merged set read at the close of the discovery window.
@@ -120,14 +128,34 @@ export class EsphomePlatform implements DynamicPlatformPlugin {
         }
 
         this.subscription.add(
-            devices.subscribe((deviceConfig) => {
-                const session = this.startSession(deviceConfig, {
-                    log: this.log,
-                    writeDebugDump: this.config.debug ? writeEspDeviceDebugDump : undefined,
-                });
-                this.subscription.add(session.stop);
-                this.registry.bind(deviceConfig, session);
-            }),
+            devices
+                .pipe(
+                    tap((deviceConfig) => {
+                        try {
+                            const session = this.startSession(deviceConfig, {
+                                log: this.log,
+                                writeDebugDump: this.config.debug ? createDebugDumpWriter(this.api) : undefined,
+                            });
+                            try {
+                                this.registry.bind(deviceConfig, session);
+                            } catch (error) {
+                                try {
+                                    session.stop();
+                                } catch (stopError) {
+                                    this.log.error(`Could not stop session for ${deviceConfig.host}.`, stopError);
+                                }
+                                throw error;
+                            }
+                            this.subscription.add(session.stop);
+                        } catch (error) {
+                            this.log.error(`Could not configure ESPHome device ${deviceConfig.host}.`, error);
+                        }
+                    }),
+                )
+                .subscribe({
+                    error: (error: unknown) =>
+                        this.log.error('Could not discover or configure ESPHome devices.', error),
+                }),
         );
     }
 

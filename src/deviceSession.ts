@@ -99,119 +99,140 @@ export const startDeviceSession = (config: DeviceTransportConfig, deps: DeviceSe
     const aliveSubject = new BehaviorSubject<boolean>(false);
     const alive$ = aliveSubject.asObservable().pipe(distinctUntilChanged());
     let stopped = false;
-
-    if (deps.writeDebugDump !== undefined) {
-        const dumpSubscription = deps.writeDebugDump(config.host, device, (error) => {
-            log.warn(
-                `Writing the raw data for ${config.host} to /tmp failed;` +
-                    ' no further debug dumps are written for this device.',
-            );
-            log.debug('debug dump write failed', error);
-        });
-        if (dumpSubscription !== undefined) {
-            log('Writing the raw data from your ESP Device to /tmp');
-            subscription.add(dumpSubscription);
-        } else {
-            log.debug(`No socket to mirror for ${config.host}; debug dumps are unavailable.`);
-        }
-    }
-
-    // esphome-ts latches rejected credentials and encryption mismatches as terminal (the
-    // config cannot change while connected), so stop the retry cadence and the Discovery
-    // wait instead of logging futile attempts. The notifier must replay: esphome-ts tears
-    // the provided cadence down when the Device connects and subscribes a fresh copy after
-    // the terminal failure disconnects it. A cold take(1) would have missed the error.
-    const terminalFailure$ = device.error$.pipe(
-        filter(isTerminalDeviceError),
-        take(1),
-        shareReplay({ bufferSize: 1, refCount: false }),
-    );
-    const warnedKinds = new Set<DeviceErrorKind>();
-    subscription.add(
-        device.error$.subscribe((error) => {
-            const description = describeDeviceError(config.host, error, {
-                encryptionKeyConfigured: config.encryptionKey !== undefined,
-            });
-            if (description.terminal) {
-                log.error(description.message ?? `Error from esphome device ${config.host}`);
-                return;
-            }
-            if (description.warnOnce && description.message !== undefined && !warnedKinds.has(description.kind)) {
-                warnedKinds.add(description.kind);
-                log.warn(description.message);
-                return;
-            }
-            log.debug(`Error from esphome device ${config.host}`, error);
-        }),
-    );
-    device.provideRetryObservable(
-        interval(config.retryAfter).pipe(
-            takeUntil(terminalFailure$),
-            tap(() => log.info(`Trying to reconnect now to device ${config.host}`)),
-        ),
-    );
-
-    let everConnected = false;
-    subscription.add(
-        device.alive$.pipe(distinctUntilChanged()).subscribe((alive) => {
-            aliveSubject.next(alive);
-            if (alive) {
-                if (everConnected) {
-                    log.info(`Connection to the esphome device ${config.host} re-established.`);
-                }
-                everConnected = true;
-            } else if (everConnected) {
-                log.warn(`Connection to the esphome device ${config.host} was lost. Values may be stale.`);
-            }
-        }),
-    );
-
-    subscription.add(
-        device.discovery$
-            .pipe(
-                filter((value: boolean) => value),
-                take(1),
-                timeout({
-                    first: DISCOVERY_TIMEOUT,
-                    with: () => {
-                        log.warn(`The device under the host ${config.host} could not be reached.`);
-                        return device.discovery$.pipe(
-                            filter((value: boolean) => value),
-                            take(1),
-                        );
-                    },
-                }),
-                takeUntil(terminalFailure$),
-            )
-            .subscribe({
-                next: () => {
-                    componentsSubject.next(Object.values(device.components));
-                    componentsSubject.complete();
-                },
-                error: (error: unknown) => {
-                    log.error(`Error while discovering or setting up accessories for device ${config.host}.`, error);
-                    componentsSubject.complete();
-                },
-                complete: () => {
-                    // takeUntil (terminal failure) and a completed discovery stream both close
-                    // the session's discovery wait without Components.
-                    componentsSubject.complete();
-                },
-            }),
-    );
-
     const stop = (): void => {
         if (stopped) {
             return;
         }
         stopped = true;
-        // Terminate first, like the platform's old shutdown loop, so a synchronous
-        // terminate-time emission still reaches the subscriber before it is torn down.
-        device.terminate();
-        subscription.unsubscribe();
-        componentsSubject.complete();
-        aliveSubject.complete();
+        // Terminate before unsubscribing so a synchronous emission reaches subscribers.
+        try {
+            device.terminate();
+        } finally {
+            try {
+                subscription.unsubscribe();
+            } finally {
+                componentsSubject.complete();
+                aliveSubject.complete();
+            }
+        }
     };
 
-    return { components$, alive$, stop };
+    try {
+        if (deps.writeDebugDump !== undefined) {
+            const onWriteError = (error: unknown): void => {
+                log.warn(
+                    `Writing the raw data for ${config.host} under Homebridge storage failed;` +
+                        ' no further debug dumps are written for this device.',
+                );
+                log.debug('debug dump write failed', error);
+            };
+            try {
+                const dumpSubscription = deps.writeDebugDump(config.host, device, onWriteError);
+                if (dumpSubscription !== undefined) {
+                    subscription.add(dumpSubscription);
+                    log('Writing the raw data from your ESP Device under Homebridge storage');
+                } else {
+                    log.debug(`No socket to mirror for ${config.host}; debug dumps are unavailable.`);
+                }
+            } catch (error) {
+                onWriteError(error);
+            }
+        }
+
+        // esphome-ts latches rejected credentials and encryption mismatches as terminal (the
+        // config cannot change while connected), so stop the retry cadence and the Discovery
+        // wait instead of logging futile attempts. The notifier must replay: esphome-ts tears
+        // the provided cadence down when the Device connects and subscribes a fresh copy after
+        // the terminal failure disconnects it. A cold take(1) would have missed the error.
+        const terminalFailure$ = device.error$.pipe(
+            filter(isTerminalDeviceError),
+            take(1),
+            shareReplay({ bufferSize: 1, refCount: false }),
+        );
+        const warnedKinds = new Set<DeviceErrorKind>();
+        subscription.add(
+            device.error$.subscribe((error) => {
+                const description = describeDeviceError(config.host, error, {
+                    encryptionKeyConfigured: config.encryptionKey !== undefined,
+                });
+                if (description.terminal) {
+                    log.error(description.message ?? `Error from esphome device ${config.host}`);
+                    return;
+                }
+                if (description.warnOnce && description.message !== undefined && !warnedKinds.has(description.kind)) {
+                    warnedKinds.add(description.kind);
+                    log.warn(description.message);
+                    return;
+                }
+                log.debug(`Error from esphome device ${config.host}`, error);
+            }),
+        );
+        device.provideRetryObservable(
+            interval(config.retryAfter).pipe(
+                takeUntil(terminalFailure$),
+                tap(() => log.info(`Trying to reconnect now to device ${config.host}`)),
+            ),
+        );
+
+        let everConnected = false;
+        subscription.add(
+            device.alive$.pipe(distinctUntilChanged()).subscribe((alive) => {
+                aliveSubject.next(alive);
+                if (alive) {
+                    if (everConnected) {
+                        log.info(`Connection to the esphome device ${config.host} re-established.`);
+                    }
+                    everConnected = true;
+                } else if (everConnected) {
+                    log.warn(`Connection to the esphome device ${config.host} was lost. Values may be stale.`);
+                }
+            }),
+        );
+
+        subscription.add(
+            device.discovery$
+                .pipe(
+                    filter((value: boolean) => value),
+                    take(1),
+                    timeout({
+                        first: DISCOVERY_TIMEOUT,
+                        with: () => {
+                            log.warn(`The device under the host ${config.host} could not be reached.`);
+                            return device.discovery$.pipe(
+                                filter((value: boolean) => value),
+                                take(1),
+                            );
+                        },
+                    }),
+                    takeUntil(terminalFailure$),
+                )
+                .subscribe({
+                    next: () => {
+                        componentsSubject.next(Object.values(device.components));
+                        componentsSubject.complete();
+                    },
+                    error: (error: unknown) => {
+                        log.error(
+                            `Error while discovering or setting up accessories for device ${config.host}.`,
+                            error,
+                        );
+                        componentsSubject.complete();
+                    },
+                    complete: () => {
+                        // takeUntil (terminal failure) and a completed discovery stream both close
+                        // the session's discovery wait without Components.
+                        componentsSubject.complete();
+                    },
+                }),
+        );
+
+        return { components$, alive$, stop };
+    } catch (error) {
+        try {
+            stop();
+        } catch (stopError) {
+            log.error(`Could not clean up session for ${config.host}.`, stopError);
+        }
+        throw error;
+    }
 };
