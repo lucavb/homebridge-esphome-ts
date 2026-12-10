@@ -1,4 +1,5 @@
 import type { CharacteristicValue, PlatformAccessory } from 'homebridge';
+import { EventEmitter } from 'node:events';
 
 /**
  * Shared hap-nodejs test doubles for specs. Faithful at the boundaries the plugin
@@ -12,7 +13,8 @@ import type { CharacteristicValue, PlatformAccessory } from 'homebridge';
  *   `autoAddedCharacteristics`, so specs can assert zero auto-adds), or with a warning
  *   when it is not — real hap logs there; this fake is silent but tracks such unlisted
  *   additions separately in `autoAddedUnlistedCharacteristics`.
- * - `addCharacteristic` is the silent instance-form add.
+ * - `addCharacteristic` emits a service configuration change; `setProps` on an
+ *   attached characteristic forwards the HAP 2 characteristic configuration event.
  * - `setProps` merges the provided keys onto the characteristic's props (real hap
  *   Characteristic.setProps); `addLinkedService` appends to `linkedServices` (real hap
  *   Service.addLinkedService).
@@ -35,7 +37,7 @@ export type FakeSetHandler = (value: CharacteristicValue) => unknown;
 /** Handler shape for `onGet` registrations. */
 export type FakeGetHandler = () => unknown;
 
-export interface FakeHapCharacteristic {
+export interface FakeHapCharacteristic extends EventEmitter {
     UUID: string;
     /**
      * DELIBERATE harness sentinel, not real hap default initialization: a characteristic
@@ -73,7 +75,7 @@ export type FakeHapServiceConstructor = {
     readonly UUID: string;
 };
 
-export interface FakeHapService {
+export interface FakeHapService extends EventEmitter {
     UUID: string;
     name: string;
     subtype: string;
@@ -83,6 +85,7 @@ export interface FakeHapService {
     autoAddedUnlistedCharacteristics: FakeHapCharacteristic[];
     /** Services linked through addLinkedService, like real hap Service.linkedServices. */
     linkedServices: FakeHapService[];
+
     /** Models real hap Service.addLinkedService: appends when not already linked. */
     addLinkedService: (service: FakeHapService) => void;
     testCharacteristic: (constructor: FakeHapCharacteristicConstructor) => boolean;
@@ -101,7 +104,7 @@ export interface FakeHapService {
  * minValue/0).
  */
 export const makeFakeCharacteristicClass = (uuid: string): FakeHapCharacteristicConstructor => {
-    class FakeHapCharacteristic implements FakeHapCharacteristic {
+    class FakeHapCharacteristic extends EventEmitter implements FakeHapCharacteristic {
         public static readonly UUID = uuid;
         public readonly UUID = uuid;
         public value: CharacteristicValue | undefined;
@@ -110,6 +113,7 @@ export const makeFakeCharacteristicClass = (uuid: string): FakeHapCharacteristic
         public getHandler: FakeGetHandler | undefined;
 
         public constructor() {
+            super();
             this.value = undefined;
         }
 
@@ -133,6 +137,7 @@ export const makeFakeCharacteristicClass = (uuid: string): FakeHapCharacteristic
          */
         public setProps(props: Record<string, unknown>): FakeHapCharacteristic {
             this.props = { ...this.props, ...props };
+            this.emit('characteristic-configurationChange');
             return this;
         }
 
@@ -178,7 +183,7 @@ export const makeFakeServiceClass = (
     uuid: string,
     mandatoryCharacteristics: FakeHapCharacteristicConstructor[] = [],
 ): FakeHapServiceConstructor => {
-    class FakeHapService implements FakeHapService {
+    class FakeHapService extends EventEmitter implements FakeHapService {
         public static readonly UUID = uuid;
         public readonly UUID = uuid;
         public readonly name: string;
@@ -190,10 +195,11 @@ export const makeFakeServiceClass = (
         public linkedServices: FakeHapService[] = [];
 
         public constructor(name = '', subtype = '') {
+            super();
             this.name = name;
             this.subtype = subtype;
             for (const constructor of mandatoryCharacteristics) {
-                this.characteristics.set(constructor.UUID, new constructor());
+                this.addCharacteristic(new constructor());
             }
         }
 
@@ -216,8 +222,7 @@ export const makeFakeServiceClass = (
             // Real hap-nodejs (Service.js getCharacteristic) auto-adds a missing
             // characteristic on every lookup: silently for optional-listed ones, with a
             // warning otherwise — this fake stays silent in both cases.
-            const autoAdded = new constructor();
-            this.characteristics.set(autoAdded.UUID, autoAdded);
+            const autoAdded = this.addCharacteristic(new constructor());
             if (this.optionalCharacteristics.some((option) => option.UUID === constructor.UUID)) {
                 this.autoAddedCharacteristics.push(autoAdded);
             } else {
@@ -228,6 +233,8 @@ export const makeFakeServiceClass = (
 
         public addCharacteristic(characteristic: FakeHapCharacteristic): FakeHapCharacteristic {
             this.characteristics.set(characteristic.UUID, characteristic);
+            characteristic.on('characteristic-configurationChange', () => this.emit('service-configurationChange'));
+            this.emit('service-configurationChange');
             return characteristic;
         }
     }

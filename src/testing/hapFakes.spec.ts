@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Service } from 'homebridge';
+import { HomebridgeAPI } from '../../node_modules/homebridge/dist/api.js';
 
 import {
     assertCharacteristic,
@@ -110,6 +111,47 @@ describe('makeFakeCharacteristicClass', () => {
 });
 
 describe('makeFakeServiceClass', () => {
+    it('matches real HAP 2 configuration events when adding a characteristic', () => {
+        const hap = new HomebridgeAPI().hap;
+        const real = new hap.Service.Switch('real');
+        const fake = new SwitchService('fake');
+        const realChanged = vi.fn();
+        const fakeChanged = vi.fn();
+        real.on('service-configurationChange', realChanged);
+        fake.on('service-configurationChange', fakeChanged);
+        real.addCharacteristic(new hap.Characteristic.RotationSpeed());
+        fake.addCharacteristic(new LIGHT_CHARACTERISTIC());
+        expect(realChanged).toHaveBeenCalledTimes(1);
+        expect(fakeChanged).toHaveBeenCalledTimes(realChanged.mock.calls.length);
+    });
+    it('matches real HAP 2 configuration events for setProps on an attached characteristic', () => {
+        const hap = new HomebridgeAPI().hap;
+        const real = new hap.Service.Switch('real');
+        const fake = new SwitchService('fake');
+        const realSpeed = real.addCharacteristic(new hap.Characteristic.RotationSpeed());
+        const fakeSpeed = fake.addCharacteristic(new LIGHT_CHARACTERISTIC());
+        const realChanged = vi.fn();
+        const fakeChanged = vi.fn();
+        real.on('service-configurationChange', realChanged);
+        fake.on('service-configurationChange', fakeChanged);
+        realSpeed.setProps({ minStep: 10 });
+        fakeSpeed.setProps({ minStep: 10 });
+        realSpeed.setProps({ minStep: 10 });
+        fakeSpeed.setProps({ minStep: 10 });
+        expect(realChanged).toHaveBeenCalledTimes(2);
+        expect(fakeChanged).toHaveBeenCalledTimes(realChanged.mock.calls.length);
+    });
+
+    it('supports adding and removing configuration change listeners', () => {
+        const service = new SwitchService('entry light');
+        const changed = vi.fn();
+        service.on('service-configurationChange', changed);
+        service.emit('service-configurationChange');
+        service.off('service-configurationChange', changed);
+        service.emit('service-configurationChange');
+        expect(changed).toHaveBeenCalledTimes(1);
+    });
+
     it('pre-creates mandatory characteristics on construction, like real hap services', () => {
         const service = new SwitchService('entry light', '');
         expect(service.UUID).toBe('switch-service-uuid');
