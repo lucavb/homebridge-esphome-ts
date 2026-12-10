@@ -231,15 +231,15 @@ describe('fanHelper', () => {
     });
 
     it('maps the retained speed while off and clamps an unknown level on a running fan', () => {
-        const { component, state } = createFan();
+        const { component, state } = createFan({ supportedSpeedCount: 12 });
         const { accessory } = createFakeAccessory();
         fanHelper(component, accessory, createFakeApi());
         const { speed } = characteristicsOf(accessory);
 
-        state.next({ key: 42, state: true, speedLevel: 2 });
+        state.next({ key: 42, state: true, speedLevel: 8 });
         expect(speed.value).toBe(66);
 
-        state.next({ key: 42, state: false, speedLevel: 2 });
+        state.next({ key: 42, state: false, speedLevel: 8 });
         expect(speed.value).toBe(66); // ESPHome retains the level; never push 0 on power-off.
 
         state.next({ key: 42, state: true, speedLevel: 0 });
@@ -249,8 +249,45 @@ describe('fanHelper', () => {
         expect(speed.value).toBe(0);
     });
 
-    it('applies speed percentages, leaving zero to the library as an off command', async () => {
-        const { component } = createFan();
+    it('reports a stepped fan by level: exact stops, retained while off, first stop while unknown', () => {
+        const { component, state } = createFan(); // 3 speeds
+        const { accessory } = createFakeAccessory();
+        fanHelper(component, accessory, createFakeApi());
+        const { speed } = characteristicsOf(accessory);
+
+        state.next({ key: 42, state: true, speedLevel: 2 });
+        expect(speed.value).toBe(200 / 3); // the slider's second stop exactly, not the floored 66
+
+        state.next({ key: 42, state: false, speedLevel: 2 });
+        expect(speed.value).toBe(200 / 3); // retained while off, as for the percentage mapping
+
+        state.next({ key: 42, state: true, speedLevel: 0 });
+        expect(speed.value).toBe(100 / 3); // running at an unknown level: the first stop, never 0
+
+        state.next({ key: 42, state: false, speedLevel: 0 });
+        expect(speed.value).toBe(0);
+    });
+
+    it.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])('gives a %i-speed fan a slider step of one level', (count) => {
+        const { component } = createFan({ supportedSpeedCount: count });
+        const { accessory } = createFakeAccessory();
+        fanHelper(component, accessory, createFakeApi());
+        const { speed } = characteristicsOf(accessory);
+
+        expect(speed.props).toEqual({ minStep: 100 / count });
+    });
+
+    it.each([11, 12, 100])('keeps the default slider step for a %i-speed fan', (count) => {
+        const { component } = createFan({ supportedSpeedCount: count });
+        const { accessory } = createFakeAccessory();
+        fanHelper(component, accessory, createFakeApi());
+        const { speed } = characteristicsOf(accessory);
+
+        expect(speed.props).toEqual({});
+    });
+
+    it('applies speed percentages on a fan with more than ten levels, leaving zero to the library', async () => {
+        const { component } = createFan({ supportedSpeedCount: 12 });
         const { accessory } = createFakeAccessory();
         fanHelper(component, accessory, createFakeApi());
         const { speed } = characteristicsOf(accessory);
@@ -262,6 +299,40 @@ describe('fanHelper', () => {
         setSpeed.mockClear();
         await invokeSet(speed, 0);
         expect(setSpeed).toHaveBeenCalledWith(0);
+    });
+
+    it.each([
+        [100 / 3, 1],
+        [200 / 3, 2], // 66.666…67: the percentage mapping's ceil would pick level 3
+        [100, 3],
+        [10, 1],
+        [50, 2],
+        [83, 2],
+        [84, 3],
+    ])('applies %d%% on a 3-speed fan as the nearest level, %i', async (percent, level) => {
+        const { component } = createFan();
+        const { accessory } = createFakeAccessory();
+        fanHelper(component, accessory, createFakeApi());
+        const { speed } = characteristicsOf(accessory);
+        const setLevel = vi.spyOn(component, 'setSpeedLevel');
+        const setPercent = vi.spyOn(component, 'setSpeedPercentage');
+
+        await invokeSet(speed, percent);
+        expect(setLevel).toHaveBeenCalledWith(level);
+        expect(setPercent).not.toHaveBeenCalled();
+    });
+
+    it('turns a stepped fan off at 0%', async () => {
+        const { component } = createFan();
+        const { accessory } = createFakeAccessory();
+        fanHelper(component, accessory, createFakeApi());
+        const { speed } = characteristicsOf(accessory);
+        const turnOff = vi.spyOn(component, 'turnOff');
+        const setLevel = vi.spyOn(component, 'setSpeedLevel');
+
+        await invokeSet(speed, 0);
+        expect(turnOff).toHaveBeenCalledTimes(1);
+        expect(setLevel).not.toHaveBeenCalled();
     });
 
     it('maps direction both ways and honours invertFanDirection', async () => {
@@ -437,10 +508,10 @@ describe('fanHelper', () => {
         const { speed } = characteristicsOf(accessory);
 
         state.next({ key: 42, state: true, speed: FanSpeed.FAN_SPEED_LOW });
-        expect(speed.value).toBe(33);
+        expect(speed.value).toBe(100 / 3);
 
         state.next({ key: 42, state: true, speed: FanSpeed.FAN_SPEED_MEDIUM });
-        expect(speed.value).toBe(66);
+        expect(speed.value).toBe(200 / 3);
 
         state.next({ key: 42, state: true, speed: FanSpeed.FAN_SPEED_HIGH });
         expect(speed.value).toBe(100);

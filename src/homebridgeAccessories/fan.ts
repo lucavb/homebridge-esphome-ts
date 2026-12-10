@@ -9,13 +9,23 @@ import type { ComponentBinding, ComponentHelperOptions } from './componentBindin
 const NO_PRESET = '';
 
 /**
+ * Up to this many speed levels the RotationSpeed slider steps by level. hap keeps
+ * maxValue at 100 for minStep 100/n for every n from 1 to 10; n = 11 is the first
+ * count where it does not.
+ */
+const MAX_STEPPED_SPEEDS = 10;
+
+/**
  * ESPHome fans map onto HomeKit's Fanv2 service:
  *
  * - `Active` carries on/off. Fanv2 does not define `On`, and the Home app reads Active.
- * - `RotationSpeed` carries the reported percentage (0..100). `minStep` stays at hap's
- *   default: a step of 100/speedCount makes hap clamp maxValue below 100 for some
- *   counts (11, 22, 44, 83, 88, 91), losing the top level. The device echo snaps the
- *   slider instead.
+ * - `RotationSpeed` carries the speed (0..100). A fan with 1..10 speed levels gets
+ *   `minStep: 100/speedCount`, so the Home app slider stops only at real levels, and the
+ *   speed is reported and written as a level: level × 100/speedCount out, the nearest
+ *   level in. hap keeps 100 reachable for every count up to 10; from 11 up some counts
+ *   (11, 22, 44, 83, 88, 91) would have maxValue clamped below 100 and lose the top
+ *   level, so larger counts keep hap's default step and the percentage mapping, and the
+ *   device echo snaps the slider.
  * - `RotationDirection` maps forward to clockwise by default. Wiring conventions vary,
  *   so a device can invert the mapping.
  * - `SwingMode` carries the single oscillation boolean.
@@ -66,11 +76,27 @@ export const fanHelper = (
     };
 
     /**
+     * Speed levels shown as slider stops; 0 = percentage mapping (no speed control, or
+     * more than MAX_STEPPED_SPEEDS levels).
+     */
+    const stepCount =
+        component.supportsSpeed && component.speedCount > 0 && component.speedCount <= MAX_STEPPED_SPEEDS
+            ? component.speedCount
+            : 0;
+
+    /**
      * HomeKit treats RotationSpeed 0 as off, so a running fan must never report 0. ESPHome
      * can report level 0 (unknown) right after boot; clamp that to 1 rather than invent a
      * level. When the fan is off, report the retained level so activation resumes it.
      */
     const reportedSpeed = (): number => {
+        if (stepCount > 0) {
+            const level = component.speedLevel ?? 0;
+            if (level > 0) {
+                return (level * 100) / stepCount;
+            }
+            return component.status ? 100 / stepCount : 0;
+        }
         const percentage = component.speedPercentage ?? 0;
         return component.status ? Math.max(1, percentage) : percentage;
     };
@@ -102,11 +128,23 @@ export const fanHelper = (
             service: Service.Fanv2,
             name: component.name,
             characteristic: CharacteristicClass.RotationSpeed,
+            props: stepCount > 0 ? { minStep: 100 / stepCount } : undefined,
             read: reportedSpeed,
             apply: (value) => {
-                if (typeof value === 'number') {
-                    component.setSpeedPercentage(value);
+                if (typeof value !== 'number') {
+                    return;
                 }
+                if (stepCount > 0) {
+                    // Nearest level: a stop arrives as e.g. 66.666…67, which the percentage
+                    // mapping (ceil) would turn into the next level up.
+                    if (value <= 0) {
+                        component.turnOff();
+                        return;
+                    }
+                    component.setSpeedLevel(Math.min(stepCount, Math.max(1, Math.round((value * stepCount) / 100))));
+                    return;
+                }
+                component.setSpeedPercentage(value);
             },
             project: reportedSpeed,
         });
