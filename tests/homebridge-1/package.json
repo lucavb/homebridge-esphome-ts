@@ -1,0 +1,11 @@
+{
+    "name": "homebridge-1-compat-fixture",
+    "private": true,
+    "version": "1.0.0",
+    "engines": {
+        "node": "^22.12.0"
+    },
+    "dependencies": {
+        "homebridge": "1.8.5"
+    }
+}
