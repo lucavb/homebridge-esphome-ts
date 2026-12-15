@@ -130,6 +130,10 @@ the device advertises them. ESPHome preset modes appear as separate Switch servi
 has no preset-mode characteristic. Selecting a preset sets that preset on the device; it does not power
 the fan on by itself.
 
+A fan with up to 10 speed levels gets a speed slider that stops only at its levels (a 3-speed fan:
+33 %, 67 %, 100 %); any value written maps to the nearest level. Fans with more levels keep a
+1 % slider that snaps to the device's level after each change.
+
 ESPHome's forward/reverse direction is wiring-dependent. If clockwise and counter-clockwise are
 swapped for your fan, set `invertFanDirection`:
 
