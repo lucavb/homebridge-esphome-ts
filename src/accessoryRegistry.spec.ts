@@ -12,6 +12,7 @@ import { FakePlatformAccessory, makeFakeCharacteristicClass, makeFakeServiceClas
 const StatusActiveCharacteristic = makeFakeCharacteristicClass('status-active-uuid');
 const AccessoryInformationService = makeFakeServiceClass('accessory-information-uuid');
 const SensorService = makeFakeServiceClass('sensor-service-uuid');
+const SwitchService = makeFakeServiceClass('switch-service-uuid');
 
 const createFakeLogging = () => {
     const base = vi.fn();
@@ -29,7 +30,7 @@ const createFakeApi = () => {
     const api = {
         hap: {
             uuid: { generate: (name: string) => `uuid-${name}` },
-            Service: { AccessoryInformation: AccessoryInformationService },
+            Service: { AccessoryInformation: AccessoryInformationService, Switch: SwitchService },
             Characteristic: { StatusActive: StatusActiveCharacteristic },
         },
         platformAccessory: FakePlatformAccessory,
