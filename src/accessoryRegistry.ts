@@ -203,6 +203,19 @@ export const createAccessoryRegistry = (deps: AccessoryRegistryDeps): AccessoryR
             const adopted = byUuid.get(accessory.UUID);
             if (adopted === undefined) {
                 byUuid.set(accessory.UUID, accessory);
+                // Cached HAP characteristics have no plugin handlers after a restart. Without
+                // a setter HAP acknowledges writes locally, even though no device received them.
+                // A successful switch binding replaces this temporary handler with the real one.
+                for (const service of accessory.services) {
+                    if (
+                        service.UUID === api.hap.Service.Switch.UUID &&
+                        service.testCharacteristic(api.hap.Characteristic.On)
+                    ) {
+                        service.getCharacteristic(api.hap.Characteristic.On).onSet(() => {
+                            throw new api.hap.HapStatusError(api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+                        });
+                    }
+                }
             } else if (adopted !== accessory) {
                 // Homebridge hands over every cached entry; one that reuses an adopted UUID is
                 // not the object the bridge owns, so it must not join the device lists.
