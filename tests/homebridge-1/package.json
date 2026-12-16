@@ -6,6 +6,6 @@
         "node": "^22.12.0"
     },
     "dependencies": {
-        "homebridge": "1.8.5"
+        "homebridge": "2.5.1"
     }
 }
