@@ -21,21 +21,30 @@ export interface DiscoveryResult {
  * Bonjour instance. Late discovery events after teardown are dropped.
  */
 export const discoverDevices = (timeout: number, log: Logging): Observable<DiscoveryResult> => {
-    const bonjour = new Bonjour();
     return new Observable<BonjourService>((subscriber) => {
-        const browser = bonjour.find({ type: 'esphomelib' }, (service) => {
+        const bonjour = new Bonjour();
+        const resources: {
+            browser?: ReturnType<typeof bonjour.find>;
+            timeoutHandle?: ReturnType<typeof setTimeout>;
+        } = {};
+
+        // Own the instance before find, which can throw or synchronously close the subscriber.
+        subscriber.add(() => {
+            clearTimeout(resources.timeoutHandle);
+            try {
+                resources.browser?.stop();
+            } finally {
+                bonjour.destroy();
+            }
+        });
+        resources.browser = bonjour.find({ type: 'esphomelib' }, (service) => {
             subscriber.next(service);
         });
-        const timeoutHandle = setTimeout(() => {
-            browser.stop();
-            subscriber.complete();
-        }, timeout);
-
-        return () => {
-            clearTimeout(timeoutHandle);
-            browser.stop();
-            bonjour.destroy();
-        };
+        if (subscriber.closed) {
+            resources.browser.stop();
+            return;
+        }
+        resources.timeoutHandle = setTimeout(() => subscriber.complete(), timeout);
     }).pipe(
         map((findResult: BonjourService) => {
             log.info('HAP Device discovered', findResult.name);
