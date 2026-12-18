@@ -18,24 +18,36 @@ export interface DiscoveryResult {
  *
  * Teardown contract: unsubscribing from the returned Observable cancels the
  * discovery timeout, stops the mDNS browser, and destroys the underlying
- * Bonjour instance. Late discovery events after teardown are dropped.
+ * Bonjour instance. The same release runs on completion, on error, and when
+ * browser setup fails mid-subscribe. Late discovery events after teardown are
+ * dropped.
  */
 export const discoverDevices = (timeout: number, log: Logging): Observable<DiscoveryResult> => {
-    const bonjour = new Bonjour();
     return new Observable<BonjourService>((subscriber) => {
-        const browser = bonjour.find({ type: 'esphomelib' }, (service) => {
-            subscriber.next(service);
-        });
-        const timeoutHandle = setTimeout(() => {
-            browser.stop();
-            subscriber.complete();
-        }, timeout);
-
-        return () => {
-            clearTimeout(timeoutHandle);
-            browser.stop();
+        const bonjour = new Bonjour();
+        try {
+            const browser = bonjour.find({ type: 'esphomelib' }, (service) => {
+                subscriber.next(service);
+            });
+            const timeoutHandle = setTimeout(() => subscriber.complete(), timeout);
+            // Runs on unsubscribe, completion, and error; adding it to an
+            // already-closed subscriber — closed synchronously during find —
+            // runs it immediately, so the timer never dangles.
+            return () => {
+                clearTimeout(timeoutHandle);
+                try {
+                    browser.stop();
+                } finally {
+                    bonjour.destroy();
+                }
+            };
+        } catch (error) {
+            // find() can throw after the browser registered itself: destroying
+            // the instance stops registered browsers and closes the socket
+            // before the error reaches the subscriber.
             bonjour.destroy();
-        };
+            throw error;
+        }
     }).pipe(
         map((findResult: BonjourService) => {
             log.info('HAP Device discovered', findResult.name);
