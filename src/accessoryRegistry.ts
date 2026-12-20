@@ -107,9 +107,12 @@ export const createAccessoryRegistry = (deps: AccessoryRegistryDeps): AccessoryR
             return;
         }
         teardownsByAccessory.delete(accessory);
+        // RxJS attempts every finalizer and reports failures together as an UnsubscriptionError.
+        const cleanup = new Subscription();
         for (const teardown of teardowns) {
-            teardown();
+            cleanup.add(teardown);
         }
+        cleanup.unsubscribe();
     };
 
     const unregister = (accessory: PlatformAccessory): void => {
@@ -261,17 +264,27 @@ export const createAccessoryRegistry = (deps: AccessoryRegistryDeps): AccessoryR
                 return;
             }
             stopped = true;
+            // Own all cleanup before running any of it: a single failure must not strand
+            // other sessions or bindings. Reentrant stop is a no-op once stopped is set.
+            const cleanup = new Subscription();
             for (const subscription of deviceSubscriptions) {
-                subscription.unsubscribe();
+                cleanup.add(subscription);
             }
             deviceSubscriptions.length = 0;
-            for (const accessory of [...teardownsByAccessory.keys()]) {
-                runTeardowns(accessory);
-            }
-            byUuid.clear();
-            accessoriesByDevice.clear();
-            aliveByDevice.clear();
-            claims.clear();
+            // Drain bindings after session subscriptions, as session finalizers can synchronously
+            // cause another session to emit before it too is unsubscribed.
+            cleanup.add(() => {
+                const bindings = new Subscription();
+                for (const accessory of [...teardownsByAccessory.keys()]) {
+                    bindings.add(() => runTeardowns(accessory));
+                }
+                byUuid.clear();
+                accessoriesByDevice.clear();
+                aliveByDevice.clear();
+                claims.clear();
+                bindings.unsubscribe();
+            });
+            cleanup.unsubscribe();
         },
     };
 };
