@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { finalize, UnsubscriptionError } from 'rxjs';
 import type { API, Logging, PlatformAccessory, Service } from 'homebridge';
 import type { BaseComponent, ComponentType } from 'esphome-ts';
 
@@ -212,6 +213,38 @@ describe('createAccessoryRegistry', () => {
             expect(helper).toHaveBeenCalledTimes(1);
             expect(registeredAccessory(registerPlatformAccessories).displayName).toBe('');
             registry.stop();
+        });
+
+        it('runs all bindings of an unregistered Accessory even if one teardown fails', () => {
+            const failure = new Error('unregister cleanup failed');
+            const first = vi.fn(() => {
+                throw failure;
+            });
+            const second = vi.fn();
+            const helper = vi
+                .fn(okHelper)
+                .mockReturnValueOnce(first)
+                .mockReturnValueOnce(second)
+                .mockReturnValueOnce(undefined);
+            const { registry, unregisterPlatformAccessories, error } = createRegistry({
+                helpers: helperTable([['light', helper]]),
+            });
+            for (let i = 0; i < 3; i++) {
+                const session = createFakeDeviceSession();
+                registry.bind(resolvedDevice(), session.session);
+                session.emitComponents([light()]);
+            }
+
+            expect(unregisterPlatformAccessories).toHaveBeenCalledTimes(1);
+            expect(first).toHaveBeenCalledTimes(1);
+            expect(second).toHaveBeenCalledTimes(1);
+            expect(error).toHaveBeenCalledWith(
+                expect.stringContaining('Error while discovering'),
+                expect.any(UnsubscriptionError),
+            );
+            registry.stop();
+            expect(first).toHaveBeenCalledTimes(1);
+            expect(second).toHaveBeenCalledTimes(1);
         });
 
         it('keeps the other Devices streaming when a helper throws', () => {
@@ -495,6 +528,109 @@ describe('createAccessoryRegistry', () => {
     });
 
     describe('stop', () => {
+        it('cleans up bindings emitted synchronously by another session during unsubscribe', () => {
+            const first = createFakeDeviceSession();
+            const second = createFakeDeviceSession();
+            const teardown = vi.fn();
+            const helper = vi.fn(() => teardown);
+            const { registry, registerPlatformAccessories } = createRegistry({
+                helpers: helperTable([['light', helper]]),
+            });
+            const device = resolvedDevice();
+            registry.bind(device, {
+                ...first.session,
+                alive$: first.session.alive$.pipe(finalize(() => second.emitComponents([light()]))),
+            });
+            registry.bind(device, second.session);
+            first.emitComponents([light()]);
+
+            registry.stop();
+            expect(registerPlatformAccessories).toHaveBeenCalledTimes(1);
+            expect(helper).toHaveBeenCalledTimes(2);
+            expect(teardown).toHaveBeenCalledTimes(2);
+            expect(() => registry.stop()).not.toThrow();
+        });
+
+        it('continues after session and binding failures and reports every failure', () => {
+            const sessionFailure = new Error('session cleanup failed');
+            const bindingFailure = new Error('binding cleanup failed');
+            const one = createFakeDeviceSession();
+            const two = createFakeDeviceSession();
+            const firstBinding = vi.fn(() => {
+                throw bindingFailure;
+            });
+            const secondBinding = vi.fn();
+            const helper = vi.fn(okHelper).mockReturnValueOnce(firstBinding).mockReturnValueOnce(secondBinding);
+            const { registry } = createRegistry({ helpers: helperTable([['light', helper]]) });
+            registry.bind(resolvedDevice(), {
+                ...one.session,
+                alive$: one.session.alive$.pipe(
+                    finalize(() => {
+                        throw sessionFailure;
+                    }),
+                ),
+            });
+            registry.bind(resolvedDevice({ host: 'esp-two.local' }), two.session);
+            one.emitComponents([light()]);
+            two.emitComponents([light('other')]);
+
+            let caught: unknown;
+            try {
+                registry.stop();
+            } catch (error) {
+                caught = error;
+            }
+            expect(caught).toBeInstanceOf(UnsubscriptionError);
+            expect((caught as UnsubscriptionError).errors).toEqual([sessionFailure, bindingFailure]);
+            expect(two.alive$.observed).toBe(false);
+            expect(firstBinding).toHaveBeenCalledTimes(1);
+            expect(secondBinding).toHaveBeenCalledTimes(1);
+            expect(() => registry.stop()).not.toThrow();
+        });
+
+        it('handles reentrant stop without running a binding twice', () => {
+            const teardown = vi.fn(() => registry.stop());
+            const { registry } = createRegistry({
+                helpers: helperTable([['light', () => teardown]]),
+            });
+            const session = createFakeDeviceSession();
+            registry.bind(resolvedDevice(), session.session);
+            session.emitComponents([light()]);
+            expect(() => registry.stop()).not.toThrow();
+            expect(session.alive$.observed).toBe(false);
+            expect(teardown).toHaveBeenCalledTimes(1);
+        });
+
+        it('releases every binding after a teardown throws and reports the failure', () => {
+            const failure = new Error('binding cleanup failed');
+            const first = vi.fn(() => {
+                throw failure;
+            });
+            const second = vi.fn();
+            const third = vi.fn();
+            const helper = vi
+                .fn(okHelper)
+                .mockReturnValueOnce(first)
+                .mockReturnValueOnce(second)
+                .mockReturnValueOnce(third);
+            const { registry } = createRegistry({ helpers: helperTable([['light', helper]]) });
+            const one = createFakeDeviceSession();
+            const two = createFakeDeviceSession();
+            registry.bind(resolvedDevice(), one.session);
+            one.emitComponents([light(), light('other')]);
+            registry.bind(resolvedDevice(), two.session);
+            two.emitComponents([light()]);
+
+            expect(() => registry.stop()).toThrow('binding cleanup failed');
+            expect(first).toHaveBeenCalledTimes(1);
+            expect(second).toHaveBeenCalledTimes(1);
+            expect(third).toHaveBeenCalledTimes(1);
+            expect(() => registry.stop()).not.toThrow();
+            expect(first).toHaveBeenCalledTimes(1);
+            expect(second).toHaveBeenCalledTimes(1);
+            expect(third).toHaveBeenCalledTimes(1);
+        });
+
         it('runs every binding teardown, tears down the alive watch, and leaves Accessories registered', () => {
             const teardown = vi.fn();
             const helper: ComponentHelper = () => teardown;
