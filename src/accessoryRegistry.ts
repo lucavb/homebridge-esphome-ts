@@ -152,7 +152,16 @@ export const createAccessoryRegistry = (deps: AccessoryRegistryDeps): AccessoryR
             let newAccessory = false;
             if (accessory === undefined) {
                 logIfDebug(`${component.name} must be a new accessory`);
-                accessory = new api.platformAccessory(component.name, uuid);
+                try {
+                    accessory = new api.platformAccessory(component.name, uuid);
+                } catch (error) {
+                    log.error(
+                        `Could not create accessory for component ${JSON.stringify(component.name)} ` +
+                            `(${component.type}) on device ${device.host}.`,
+                        error,
+                    );
+                    continue;
+                }
                 newAccessory = true;
             }
 

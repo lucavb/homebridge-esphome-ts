@@ -261,7 +261,7 @@ describe('restored switch before discovery', () => {
         }
     });
 
-    it('continues to reject writes if an earlier empty name aborts discovery, including after reconnect', async () => {
+    it('binds a restored switch after an earlier constructor failure and keeps it bound on reconnect', async () => {
         const f = deviceFixture();
         const accessory = restoredSwitch(f.api);
         try {
@@ -272,19 +272,24 @@ describe('restored switch before discovery', () => {
             f.entity('Hall switch', 2);
             f.send(MessageTypes.ListEntitiesDoneResponse);
             expect(f.log.error).toHaveBeenCalledWith(
-                expect.stringContaining('Error while discovering'),
-                expect.anything(),
+                expect.stringContaining('Could not create accessory for component'),
+                expect.any(Error),
             );
             const service = accessory.getService(f.api.hap.Service.Switch);
             if (!service) throw new Error('missing switch');
             const on = service.getCharacteristic(f.api.hap.Characteristic.On);
-            await expect(on.handleSetRequest(true)).rejects.toBe(f.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+            f.send(MessageTypes.SwitchStateResponse, [13, 2, 0, 0, 0, 16, 0]);
+            await expect(on.handleSetRequest(true)).resolves.toBeUndefined();
             f.connected$.next(false);
             f.connect();
             f.entity('Hall switch', 2);
             f.send(MessageTypes.ListEntitiesDoneResponse);
-            await expect(on.handleSetRequest(true)).rejects.toBe(f.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
-            expect(f.writes.filter((b) => b[2] === MessageTypes.SwitchCommandRequest)).toEqual([]);
+            f.send(MessageTypes.SwitchStateResponse, [13, 2, 0, 0, 0, 16, 0]);
+            await expect(on.handleSetRequest(true)).resolves.toBeUndefined();
+            expect(f.writes.filter((b) => b[2] === MessageTypes.SwitchCommandRequest)).toEqual([
+                Buffer.from([0, 7, 33, 13, 2, 0, 0, 0, 16, 1]),
+                Buffer.from([0, 7, 33, 13, 2, 0, 0, 0, 16, 1]),
+            ]);
         } finally {
             f.stop();
         }

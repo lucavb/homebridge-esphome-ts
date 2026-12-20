@@ -170,6 +170,50 @@ describe('createAccessoryRegistry', () => {
             expect(registerPlatformAccessories).toHaveBeenCalledTimes(1);
         });
 
+        it('continues after a constructor throws and synchronizes the later accessory status', () => {
+            const helper: ComponentHelper = (_component, accessory) => {
+                accessory.addService(new SensorService() as unknown as Service);
+                return () => {};
+            };
+            const { registry, api, registerPlatformAccessories, error } = createRegistry({
+                helpers: helperTable([['light', helper]]),
+            });
+            const failure = new Error('constructor failed');
+            class SometimesThrows extends FakePlatformAccessory {
+                constructor(name: string, uuid: string) {
+                    super(name, uuid);
+                    if (name === 'bad') throw failure;
+                }
+            }
+            Object.defineProperty(api, 'platformAccessory', { value: SometimesThrows });
+            const session = createFakeDeviceSession();
+            registry.bind(resolvedDevice(), session.session);
+            session.emitAlive(true);
+            session.emitComponents([light('bad'), light('good')]);
+            expect(registerPlatformAccessories).toHaveBeenCalledTimes(1);
+            const good = registeredAccessory(registerPlatformAccessories);
+            expect(good.displayName).toBe('good');
+            expect(good.services[0].getCharacteristic(StatusActiveCharacteristic).value).toBe(true);
+            expect(error).toHaveBeenCalledWith(
+                'Could not create accessory for component "bad" (light) on device esp-one.local.',
+                failure,
+            );
+            registry.stop();
+        });
+
+        it('passes empty names through when the accessory constructor accepts them', () => {
+            const helper = vi.fn(okHelper);
+            const { registry, registerPlatformAccessories } = createRegistry({
+                helpers: helperTable([['light', helper]]),
+            });
+            const session = createFakeDeviceSession();
+            registry.bind(resolvedDevice(), session.session);
+            session.emitComponents([light('')]);
+            expect(helper).toHaveBeenCalledTimes(1);
+            expect(registeredAccessory(registerPlatformAccessories).displayName).toBe('');
+            registry.stop();
+        });
+
         it('keeps the other Devices streaming when a helper throws', () => {
             const broken: ComponentHelper = () => {
                 throw new Error('component setup failed');
